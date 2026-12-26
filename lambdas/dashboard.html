@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Stock Portfolio</title>
+<style>
+  :root { --bg:#0b1220; --card:#131c2e; --line:#243049; --text:#e6edf7; --muted:#8a98b3;
+          --accent:#4ade80; --up:#4ade80; --down:#f87171; --btn:#3b82f6; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 16px 48px; }
+  header { display:flex; justify-content:space-between; align-items:flex-end; gap:12px; flex-wrap:wrap; margin-bottom:20px; }
+  h1 { margin:0; font-size:1.7rem; }
+  .muted { color:var(--muted); font-size:.9rem; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card .label { color:var(--muted); font-size:.8rem; text-transform:uppercase; letter-spacing:.05em; }
+  .card .value { font-size:1.6rem; font-weight:700; margin-top:6px; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  .tablewrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:right; padding:10px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-size:.78rem; text-transform:uppercase; letter-spacing:.05em; font-weight:600; }
+  .bar { height:6px; background:var(--line); border-radius:4px; min-width:70px; }
+  .bar > span { display:block; height:100%; background:var(--accent); border-radius:4px; }
+  button, input { font:inherit; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--text); padding:9px 12px; }
+  button { background:var(--btn); border:0; color:#fff; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--muted); }
+  button.del { background:transparent; color:var(--down); border:0; padding:4px 8px; }
+  form { display:flex; gap:8px; flex-wrap:wrap; }
+  form input { flex:1; min-width:110px; }
+  #admin { margin-top:24px; }
+  #msg { margin:12px 0; min-height:1.2em; }
+  #msg.err { color:var(--down); } #msg.ok { color:var(--up); }
+  footer { margin-top:28px; color:var(--muted); font-size:.8rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>My Stock Portfolio</h1>
+      <div class="muted" id="updated">Loading…</div>
+    </div>
+    <button class="ghost" id="refresh" type="button">Refresh</button>
+  </header>
+
+  <section class="cards" id="cards"></section>
+
+  <div class="card tablewrap">
+    <table>
+      <thead><tr>
+        <th>Symbol</th><th>Shares</th><th>Avg cost</th><th>Price</th>
+        <th>Value</th><th>Gain / Loss</th><th>Weight</th><th></th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <div id="msg" role="status"></div>
+
+  <section id="admin" class="card">
+    <div id="locked">
+      <strong>Owner mode</strong>
+      <div class="muted" style="margin:4px 0 10px">Enter your admin token to add or remove holdings.</div>
+      <form id="unlockForm">
+        <input id="token" type="password" placeholder="Admin token" autocomplete="off" required>
+        <button type="submit">Unlock</button>
+      </form>
+    </div>
+    <div id="editor" hidden>
+      <strong>Add or update a holding</strong>
+      <form id="addForm" style="margin-top:10px">
+        <input id="symbol" placeholder="Symbol (AAPL)" required maxlength="10">
+        <input id="shares" type="number" step="any" min="0" placeholder="Shares" required>
+        <input id="buyPrice" type="number" step="any" min="0" placeholder="Avg buy price" required>
+        <button type="submit">Save</button>
+        <button type="button" class="ghost" id="lock">Lock</button>
+      </form>
+    </div>
+  </section>
+
+  <footer>Prices from Finnhub and may be delayed. For personal tracking only, not financial advice.</footer>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usd = new Intl.NumberFormat('en-US', { style:'currency', currency:'USD' });
+const num = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
+const money = v => v == null ? '—' : usd.format(v);
+const pct = v => v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+const cls = v => v == null ? '' : (v >= 0 ? 'up' : 'down');
+
+let token = '';
+try { token = sessionStorage.getItem('adminToken') || ''; } catch (e) {}
+let isAdmin = false;
+
+function say(text, kind) { $('msg').textContent = text || ''; $('msg').className = kind || ''; }
+
+async function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['x-admin-token'] = token;
+  const res = await fetch(path, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Request failed (' + res.status + ')');
+  return data;
+}
+
+function setAdmin(on) {
+  isAdmin = on;
+  $('locked').hidden = on;
+  $('editor').hidden = !on;
+  load();
+}
+
+async function checkSession() {
+  if (!token) return setAdmin(false);
+  try { await api('/api/session'); setAdmin(true); }
+  catch (e) { token = ''; try { sessionStorage.removeItem('adminToken'); } catch (_) {} setAdmin(false); }
+}
+
+function render(d) {
+  const t = d.totals;
+  $('cards').innerHTML = `
+    <div class="card"><div class="label">Market value</div><div class="value">${money(t.marketValue)}</div></div>
+    <div class="card"><div class="label">Invested</div><div class="value">${money(t.invested)}</div></div>
+    <div class="card"><div class="label">Total gain / loss</div>
+      <div class="value ${cls(t.gain)}">${money(t.gain)}</div>
+      <div class="${cls(t.gainPct)}">${pct(t.gainPct)}</div></div>
+    <div class="card"><div class="label">Holdings</div><div class="value">${esc(t.holdingCount)}</div>
+      ${t.unpricedCount ? `<div class="muted">${esc(t.unpricedCount)} without a price</div>` : ''}</div>`;
+
+  $('rows').innerHTML = d.holdings.length ? d.holdings.map(h => `
+    <tr>
+      <td><strong>${esc(h.symbol)}</strong></td>
+      <td>${esc(num.format(h.shares))}</td>
+      <td>${money(h.buyPrice)}</td>
+      <td>${money(h.price)}</td>
+      <td>${money(h.marketValue)}</td>
+      <td class="${cls(h.gain)}">${money(h.gain)}<br><small>${pct(h.gainPct)}</small></td>
+      <td><div class="bar"><span style="width:${h.weightPct || 0}%"></span></div><small class="muted">${h.weightPct == null ? '—' : h.weightPct + '%'}</small></td>
+      <td>${isAdmin ? `<button class="del" data-sym="${esc(h.symbol)}" title="Remove">✕</button>` : ''}</td>
+    </tr>`).join('')
+    : '<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">No holdings yet</td></tr>';
+
+  $('updated').textContent = 'Updated ' + new Date(d.updatedAt * 1000).toLocaleTimeString();
+}
+
+async function load() {
+  try { render(await api('/api/portfolio')); }
+  catch (e) { say(e.message, 'err'); }
+}
+
+$('refresh').onclick = load;
+
+$('unlockForm').onsubmit = async e => {
+  e.preventDefault();
+  token = $('token').value.trim();
+  try {
+    await api('/api/session');
+    try { sessionStorage.setItem('adminToken', token); } catch (_) {}
+    $('token').value = '';
+    say('Owner mode unlocked', 'ok');
+    setAdmin(true);
+  } catch (err) { token = ''; say(err.message, 'err'); }
+};
+
+$('lock').onclick = () => {
+  token = ''; try { sessionStorage.removeItem('adminToken'); } catch (_) {}
+  say('Locked', 'ok'); setAdmin(false);
+};
+
+$('addForm').onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api('/api/holdings', { method:'POST', body: JSON.stringify({
+      symbol: $('symbol').value, shares: $('shares').value, buyPrice: $('buyPrice').value }) });
+    $('addForm').reset(); say('Saved', 'ok'); load();
+  } catch (err) { say(err.message, 'err'); }
+};
+
+$('rows').onclick = async e => {
+  const sym = e.target.dataset && e.target.dataset.sym;
+  if (!sym || !confirm('Remove ' + sym + ' from your portfolio?')) return;
+  try { await api('/api/holdings/' + encodeURIComponent(sym), { method:'DELETE' }); say('Removed ' + sym, 'ok'); load(); }
+  catch (err) { say(err.message, 'err'); }
+};
+
+checkSession();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
